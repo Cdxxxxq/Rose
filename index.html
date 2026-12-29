@@ -1,0 +1,327 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Пион — для тебя</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    html, body {
+      margin: 0; padding: 0;
+      background: #000; overflow: hidden;
+      width: 100%; height: 100%;
+      font-family: monospace; color: #fff;
+    }
+    canvas { display: block; width: 100vw; height: 100vh; }
+    #hud {
+      position: fixed; top: 8px; left: 0; right: 0;
+      text-align: center; font-size: 13px;
+      opacity: 0.7; pointer-events: none; letter-spacing: 1px;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">для тебя:</div>
+  <canvas id="c"></canvas>
+
+  <script>
+    // ---------- Telegram SDK ----------
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      try { tg.setHeaderColor('#000000'); } catch (e) {}
+    }
+
+    // ---------- Canvas ----------
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d', { alpha: false });
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width  = Math.floor(window.innerWidth  * dpr);
+      canvas.height = Math.floor(window.innerHeight * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    // ---------- Константы ----------
+    const TEXT = 'для тебя';
+    const FONT_SIZE = 12;
+
+    function ease(x) {
+      x = Math.max(0, Math.min(1, x));
+      return x * x * (3 - 2 * x);
+    }
+
+    // ---------- Геометрия ПИОНА ----------
+    // Особенности пиона:
+    // - много рядов лепестков (6 рядов)
+    // - лепестки широкие, округлые
+    // - край лепестка волнистый
+    // - внешние ряды сильно отогнуты вниз
+    // - сердцевина почти скрыта
+    function peonyPoint(u, v, petalIndex, petalsCount, ring, bloom, t) {
+      const open = ease(bloom * (1.0 - 0.18 * ring));
+
+      // угол лепестка
+      const baseAngle = (petalIndex / petalsCount) * Math.PI * 2
+                      + ring * 0.9
+                      + 0.15 * Math.sin(t * 0.4 + ring * 5.0);
+
+      // наклон: внутренние почти вертикально, внешние загибаются вниз
+      const tilt = (0.12 + 1.35 * ring) * (0.35 + 0.65 * open);
+
+      // длина лепестка
+      const len = 0.45 + 0.65 * ring;
+
+      // ширина лепестка: пионовские лепестки широкие
+      // + волнистый край
+      const wave = 0.06 * Math.sin(u * Math.PI * 4 + petalIndex * 2.0 + t * 0.8);
+      const width = (Math.sin(Math.PI * u) ** 0.65)
+                  * (0.75 + 0.45 * ring)
+                  * (1 + wave);
+
+      const side = v * width * 0.5;
+
+      // радиус от центра
+      const r = u * len * Math.sin(tilt);
+
+      // высота
+      let y = u * len * Math.cos(tilt) + 0.18 * (1 - ring);
+
+      // лёгкое провисание внешних лепестков
+      y -= 0.22 * ring * u * u;
+
+      const ang = baseAngle;
+      const perpX = Math.cos(ang + Math.PI / 2);
+      const perpZ = Math.sin(ang + Math.PI / 2);
+      const alongX = Math.cos(ang);
+      const alongZ = Math.sin(ang);
+
+      let x = alongX * r + perpX * side;
+      let z = alongZ * r + perpZ * side;
+
+      // дыхание
+      const breathe = 0.02 * Math.sin(t * 0.9 + petalIndex + ring * 3.0);
+      x += breathe * alongX;
+      z += breathe * alongZ;
+
+      return [x, y, z];
+    }
+
+    // Сердцевина — маленькая, почти скрытая
+    function corePoint(u, v, t) {
+      const theta = u * Math.PI;
+      const phi = v * Math.PI * 2 + t * 0.1;
+      const r = 0.12;
+      return [
+        r * Math.sin(theta) * Math.cos(phi),
+        r * Math.cos(theta) + 0.1,
+        r * Math.sin(theta) * Math.sin(phi)
+      ];
+    }
+
+    // Стебель
+    function stemPoint(u, v, t) {
+      const height = -0.15 - u * 1.25;
+      const sway = 0.05 * Math.sin(t * 0.6 + u * 4.0);
+      return [
+        sway + v * 0.04,
+        height,
+        0.03 * Math.cos(t * 0.5 + u * 3.0)
+      ];
+    }
+
+    // Лист (овальный, с прожилкой)
+    function leafPoint(u, v, side, t) {
+      const baseAngle = side > 0 ? 0.55 : Math.PI - 0.55;
+      const len = 0.55;
+      const width = Math.sin(Math.PI * u) ** 0.7 * 0.22;
+      const sideOff = v * width;
+
+      const ang = baseAngle;
+      const alongX = Math.cos(ang);
+      const alongZ = Math.sin(ang);
+      const perpX = Math.cos(ang + Math.PI / 2);
+      const perpZ = Math.sin(ang + Math.PI / 2);
+
+      const r = u * len;
+      const x = alongX * r + perpX * sideOff;
+      const z = alongZ * r + perpZ * sideOff;
+
+      const sway = 0.03 * Math.sin(t * 0.7 + u * 3.0 + side);
+      const y = -0.35 - u * 0.25 + sway - Math.abs(v) * 0.08;
+
+      return [x, y, z];
+    }
+
+    function project(x, y, z, rotY, W, H) {
+      const cx = Math.cos(rotY), sx = Math.sin(rotY);
+      const xr = x * cx - z * sx;
+      const zr = x * sx + z * cx;
+
+      const cam = 3.0;
+      const persp = cam / (cam + zr);
+      const px = W / 2 + xr * 260 * persp;
+      const py = H / 2 - y * 240 * persp;
+      return [px, py, zr];
+    }
+
+    // ---------- Рендер ----------
+    function render(t) {
+      const W = window.innerWidth;
+      const H = window.innerHeight;
+
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, W, H);
+
+      const bloom = ease((t - 0.5) / 5.0);
+      const points = [];
+
+      // --- Лепестки: 6 рядов ---
+      const rings = 6;
+      const petalsPerRing = [5, 6, 7, 8, 9, 10];
+      const uSteps = 12;
+      const vSteps = 10;
+
+      for (let ri = 0; ri < rings; ri++) {
+        const ring = ri / (rings - 1);
+        const petals = petalsPerRing[ri];
+        const offset = ri * 0.5;
+
+        for (let pi = 0; pi < petals; pi++) {
+          for (let ui = 0; ui < uSteps; ui++) {
+            const u = (ui + 0.5) / uSteps;
+            for (let vi = 0; vi < vSteps; vi++) {
+              const v = ((vi + 0.5) / vSteps) * 2 - 1;
+
+              const [x, y, z] = peonyPoint(
+                u, v, pi + offset, petals, ring, bloom, t
+              );
+              const [px, py, zr] = project(x, y, z, t * 0.14, W, H);
+
+              if (px >= 0 && px < W && py >= 0 && py < H) {
+                let depth = (zr + 1.2) / 2.4;
+                depth = Math.max(0, Math.min(1, depth));
+                const glow = 0.16 + 0.76 * (1 - depth) + 0.10 * (1 - ring);
+                points.push([zr, px, py, glow, 0]);
+              }
+            }
+          }
+        }
+      }
+
+      // --- Сердцевина ---
+      const coreU = 6, coreV = 10;
+      for (let ui = 0; ui < coreU; ui++) {
+        const u = (ui + 0.5) / coreU;
+        for (let vi = 0; vi < coreV; vi++) {
+          const v = (vi + 0.5) / coreV;
+          const [x, y, z] = corePoint(u, v, t);
+          const [px, py, zr] = project(x, y, z, t * 0.14, W, H);
+          if (px >= 0 && px < W && py >= 0 && py < H) {
+            points.push([zr, px, py, 0.95, 1]);
+          }
+        }
+      }
+
+      // --- Стебель ---
+      const stemU = 18, stemV = 3;
+      for (let ui = 0; ui < stemU; ui++) {
+        const u = ui / (stemU - 1);
+        for (let vi = 0; vi < stemV; vi++) {
+          const v = ((vi + 0.5) / stemV) * 2 - 1;
+          const [x, y, z] = stemPoint(u, v, t);
+          const [px, py, zr] = project(x, y, z, t * 0.14, W, H);
+          if (px >= 0 && px < W && py >= 0 && py < H) {
+            points.push([zr, px, py, 0.35, 2]);
+          }
+        }
+      }
+
+      // --- Листья ---
+      const leafU = 10, leafV = 6;
+      for (const side of [-1, 1]) {
+        for (let ui = 0; ui < leafU; ui++) {
+          const u = (ui + 0.5) / leafU;
+          for (let vi = 0; vi < leafV; vi++) {
+            const v = ((vi + 0.5) / leafV) * 2 - 1;
+            const [x, y, z] = leafPoint(u, v, side, t);
+            const [px, py, zr] = project(x, y, z, t * 0.14, W, H);
+            if (px >= 0 && px < W && py >= 0 && py < H) {
+              points.push([zr, px, py, 0.45, 2]);
+            }
+          }
+        }
+      }
+
+      points.sort((a, b) => b[0] - a[0]);
+
+      ctx.font = `${FONT_SIZE}px monospace`;
+      ctx.textBaseline = 'top';
+
+      let idx = 0;
+      for (const [, px, py, glow, kind] of points) {
+        const ch = TEXT[idx % TEXT.length];
+        idx++;
+
+        const g = Math.max(0, Math.min(1, glow));
+        let r, gg, b;
+
+        if (kind === 0) {          // лепестки — нежно-розовые
+          r  = Math.floor(120 + 135 * g);
+          gg = Math.floor( 30 +  60 * g);
+          b  = Math.floor( 80 + 100 * g);
+        } else if (kind === 1) {   // сердцевина — тёплая
+          r  = Math.floor(200 +  55 * g);
+          gg = Math.floor(150 +  70 * g);
+          b  = Math.floor( 50 +  70 * g);
+        } else {                   // стебель/листья — зелёные
+          r  = Math.floor( 20 +  50 * g);
+          gg = Math.floor( 80 + 110 * g);
+          b  = Math.floor( 30 +  50 * g);
+        }
+
+        ctx.fillStyle = `rgb(${r},${gg},${b})`;
+        ctx.fillText(ch, px, py);
+      }
+
+      bloomPass(W, H);
+    }
+
+    // ---------- Bloom ----------
+    const off = document.createElement('canvas');
+    const offCtx = off.getContext('2d');
+
+    function bloomPass(W, H) {
+      const scale = 0.25;
+      const ow = Math.max(1, Math.floor(W * scale));
+      const oh = Math.max(1, Math.floor(H * scale));
+
+      if (off.width !== ow || off.height !== oh) {
+        off.width = ow; off.height = oh;
+      }
+      offCtx.clearRect(0, 0, ow, oh);
+      offCtx.drawImage(canvas, 0, 0, ow, oh);
+
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.55;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(off, 0, 0, W, H);
+      ctx.restore();
+    }
+
+    // ---------- Loop ----------
+    const start = performance.now();
+    function loop(now) {
+      const t = (now - start) / 1000;
+      render(t);
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
